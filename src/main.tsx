@@ -10,6 +10,10 @@ import { AuthProvider } from "@/auth";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { UiProvider } from "@/components/ui-state";
+import { captureClipFromUrl } from "@/lib/clip";
+
+// Arrivée par le bouton « + Stage Tracker » (/#ajout=…) : données mises de côté avant la connexion éventuelle.
+captureClipFromUrl();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

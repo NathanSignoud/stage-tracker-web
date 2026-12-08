@@ -17,8 +17,9 @@ import {
   Users,
 } from "lucide-react";
 import { useTheme } from "next-themes";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router";
+import { toast } from "sonner";
 import logoDark from "@/assets/logo-dark.svg";
 import logo from "@/assets/logo.svg";
 import { useAuth } from "@/auth";
@@ -38,6 +39,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { takeCapturedClip } from "@/lib/clip";
 import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 
@@ -223,8 +225,29 @@ function BottomTabs() {
   );
 }
 
+/** Arrivée par le bouton « + Stage Tracker » (lib/clip.ts) : ouvre l'ajout rapide pré-rempli avec l'offre. */
+function useOfferFromBookmarklet() {
+  const { setQuickAddOpen, setQuickAddPrefill } = useUi();
+  useEffect(() => {
+    const clip = takeCapturedClip();
+    if (clip === undefined) return;
+    if (clip === null) {
+      toast.error("Impossible de lire l'offre envoyée par le bouton : ajoute-la à la main.");
+      return;
+    }
+    // Lecture de l'offre chargée à la demande, comme pour l'import par lien.
+    import("@/lib/domain/clip-offer")
+      .then(({ prefillFromClip }) => {
+        setQuickAddPrefill(prefillFromClip(clip));
+        setQuickAddOpen(true);
+      })
+      .catch(() => toast.error("Impossible de lire l'offre envoyée par le bouton : ajoute-la à la main."));
+  }, [setQuickAddOpen, setQuickAddPrefill]);
+}
+
 export function AppShell() {
   const { setQuickAddOpen, setSearchOpen } = useUi();
+  useOfferFromBookmarklet();
   return (
     <div className="flex min-h-svh flex-col">
       <a

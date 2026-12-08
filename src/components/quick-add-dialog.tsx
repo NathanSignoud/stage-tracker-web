@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Field, OptionSelect } from "@/components/field";
 import { useUi } from "@/components/ui-state";
@@ -35,10 +35,17 @@ const EMPTY = {
 
 /** Ajout rapide (touche N) : l'essentiel en 10 secondes, le reste plus tard dans la fiche. */
 export function QuickAddDialog() {
-  const { quickAddOpen, setQuickAddOpen } = useUi();
+  const { quickAddOpen, setQuickAddOpen, quickAddPrefill, setQuickAddPrefill } = useUi();
   const navigate = useNavigate();
   const { pending, run } = useAction();
   const [form, setForm] = useState(EMPTY);
+
+  // Offre envoyée par le bouton « + Stage Tracker » : on remplit le formulaire, la personne vérifie puis ajoute.
+  useEffect(() => {
+    if (!quickAddPrefill) return;
+    setForm({ ...EMPTY, ...quickAddPrefill });
+    setQuickAddPrefill(null);
+  }, [quickAddPrefill, setQuickAddPrefill]);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();

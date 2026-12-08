@@ -1,6 +1,7 @@
 import { Link, useSearchParams } from "react-router";
 import { PageHeader, Panel } from "@/components/page-header";
 import { DownloadDataButton, SettingsForm } from "@/components/settings-form";
+import { ClipButtonPanel } from "@/components/settings/clip-button";
 import { KeywordsManager } from "@/components/settings/keywords-manager";
 import { TemplatesEditor } from "@/components/settings/templates-editor";
 import { PageLoading } from "@/components/page-loading";
@@ -14,6 +15,7 @@ const TABS = [
   ["profil", "Profil et suivi"],
   ["mots-cles", "Mots-clés"],
   ["gabarits", "Gabarits"],
+  ["bouton", "Bouton d'ajout"],
   ["donnees", "Mes données"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -45,6 +47,7 @@ export function SettingsPage() {
       {tab === "profil" && <Loaded load={getSettings}>{(settings) => <SettingsForm settings={settings} />}</Loaded>}
       {tab === "mots-cles" && <Loaded load={listKeywords}>{(keywords) => <KeywordsManager keywords={keywords} />}</Loaded>}
       {tab === "gabarits" && <Loaded load={() => listTemplates()}>{(templates) => <TemplatesEditor templates={templates} />}</Loaded>}
+      {tab === "bouton" && <ClipButtonPanel />}
       {tab === "donnees" && <MyData />}
     </div>
   );

@@ -8,6 +8,12 @@ Site statique (Vite + React) servi par Cloudflare Workers, avec un petit serveur
 base de données, connexion et fichiers chez Supabase. **Chaque compte ne voit que ses propres données** : toutes
 les tables sont protégées par des règles RLS, vérifiées par les tests.
 
+**Bouton « + Stage Tracker »** (Réglages → Bouton d'ajout) : un favori à glisser dans la barre du navigateur. Sur la
+page d'une offre, un clic ouvre Stage Tracker avec l'ajout rapide pré-rempli (entreprise, poste, lien, texte de
+l'offre). Il lit la page telle que le navigateur l'affiche (données JobPosting, sinon le texte, ou seulement le texte
+sélectionné) et la transmet dans le fragment de l'adresse (`/#ajout=…`), jamais envoyé au serveur ; rien n'est
+enregistré sans un clic sur « Ajouter ». Code : `src/lib/clip.ts` et `src/lib/domain/clip-offer.ts`.
+
 ## Développement
 
 Prérequis : Node.js 22 ou plus.
@@ -59,6 +65,7 @@ commande de déploiement `npx wrangler deploy`. Chaque `git push` sur `main` met
 - `src/lib/db.ts` : accès à la base (Supabase sur le site, PGlite dans les tests) ; écritures groupées
   « tout ou rien » via la fonction SQL `apply_plan`
 - `src/lib/domain/` : règles métier pures (relances, score de matching, gabarits…), testées
+- `src/lib/clip.ts` : bouton « + Stage Tracker » (code du favori, encodage, arrivée sur le site)
 - `supabase/migrations/` : schéma et règles de la base ; `supabase/tests/verification.sql` : contrôle de sécurité
 - `scripts/local-import.ts` : import unique d'une sauvegarde de la version locale (script SQL généré)
 - `tests/` : Vitest ; `tests/e2e/` : page d'essai et scénarios d'interface

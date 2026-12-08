@@ -1,0 +1,581 @@
+diff --git a/README.md b/README.md
+index 5778a24..a47a33a 100644
+--- a/README.md
++++ b/README.md
+@@ -8,6 +8,12 @@ Site statique (Vite + React) servi par Cloudflare Workers, avec un petit serveur
+ base de données, connexion et fichiers chez Supabase. **Chaque compte ne voit que ses propres données** : toutes
+ les tables sont protégées par des règles RLS, vérifiées par les tests.
+ 
++**Bouton « + Stage Tracker »** (Réglages → Bouton d'ajout) : un favori à glisser dans la barre du navigateur. Sur la
++page d'une offre, un clic ouvre Stage Tracker avec l'ajout rapide pré-rempli (entreprise, poste, lien, texte de
++l'offre). Il lit la page telle que le navigateur l'affiche (données JobPosting, sinon le texte, ou seulement le texte
++sélectionné) et la transmet dans le fragment de l'adresse (`/#ajout=…`), jamais envoyé au serveur ; rien n'est
++enregistré sans un clic sur « Ajouter ». Code : `src/lib/clip.ts` et `src/lib/domain/clip-offer.ts`.
++
+ ## Développement
+ 
+ Prérequis : Node.js 22 ou plus.
+@@ -59,6 +65,7 @@ commande de déploiement `npx wrangler deploy`. Chaque `git push` sur `main` met
+ - `src/lib/db.ts` : accès à la base (Supabase sur le site, PGlite dans les tests) ; écritures groupées
+   « tout ou rien » via la fonction SQL `apply_plan`
+ - `src/lib/domain/` : règles métier pures (relances, score de matching, gabarits…), testées
++- `src/lib/clip.ts` : bouton « + Stage Tracker » (code du favori, encodage, arrivée sur le site)
+ - `supabase/migrations/` : schéma et règles de la base ; `supabase/tests/verification.sql` : contrôle de sécurité
+ - `scripts/local-import.ts` : import unique d'une sauvegarde de la version locale (script SQL généré)
+ - `tests/` : Vitest ; `tests/e2e/` : page d'essai et scénarios d'interface
+diff --git a/src/components/app-shell.tsx b/src/components/app-shell.tsx
+index 0c78613..dd258ac 100644
+--- a/src/components/app-shell.tsx
++++ b/src/components/app-shell.tsx
+@@ -17,8 +17,9 @@ import {
+   Users,
+ } from "lucide-react";
+ import { useTheme } from "next-themes";
+-import { Suspense, useState } from "react";
++import { Suspense, useEffect, useState } from "react";
+ import { Link, Outlet, useLocation } from "react-router";
++import { toast } from "sonner";
+ import logoDark from "@/assets/logo-dark.svg";
+ import logo from "@/assets/logo.svg";
+ import { useAuth } from "@/auth";
+@@ -38,6 +39,7 @@ import {
+   DropdownMenuTrigger,
+ } from "@/components/ui/dropdown-menu";
+ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
++import { takeCapturedClip } from "@/lib/clip";
+ import { supabase } from "@/lib/supabase";
+ import { cn } from "@/lib/utils";
+ 
+@@ -223,8 +225,29 @@ function BottomTabs() {
+   );
+ }
+ 
++/** Arrivée par le bouton « + Stage Tracker » (lib/clip.ts) : ouvre l'ajout rapide pré-rempli avec l'offre. */
++function useOfferFromBookmarklet() {
++  const { setQuickAddOpen, setQuickAddPrefill } = useUi();
++  useEffect(() => {
++    const clip = takeCapturedClip();
++    if (clip === undefined) return;
++    if (clip === null) {
++      toast.error("Impossible de lire l'offre envoyée par le bouton : ajoute-la à la main.");
++      return;
++    }
++    // Lecture de l'offre chargée à la demande, comme pour l'import par lien.
++    import("@/lib/domain/clip-offer")
++      .then(({ prefillFromClip }) => {
++        setQuickAddPrefill(prefillFromClip(clip));
++        setQuickAddOpen(true);
++      })
++      .catch(() => toast.error("Impossible de lire l'offre envoyée par le bouton : ajoute-la à la main."));
++  }, [setQuickAddOpen, setQuickAddPrefill]);
++}
++
+ export function AppShell() {
+   const { setQuickAddOpen, setSearchOpen } = useUi();
++  useOfferFromBookmarklet();
+   return (
+     <div className="flex min-h-svh flex-col">
+       <a
+diff --git a/src/components/quick-add-dialog.tsx b/src/components/quick-add-dialog.tsx
+index ae49e88..29df927 100644
+--- a/src/components/quick-add-dialog.tsx
++++ b/src/components/quick-add-dialog.tsx
+@@ -1,5 +1,5 @@
+ import { useNavigate } from "react-router";
+-import { useState } from "react";
++import { useEffect, useState } from "react";
+ import { toast } from "sonner";
+ import { Field, OptionSelect } from "@/components/field";
+ import { useUi } from "@/components/ui-state";
+@@ -35,11 +35,18 @@ const EMPTY = {
+ 
+ /** Ajout rapide (touche N) : l'essentiel en 10 secondes, le reste plus tard dans la fiche. */
+ export function QuickAddDialog() {
+-  const { quickAddOpen, setQuickAddOpen } = useUi();
++  const { quickAddOpen, setQuickAddOpen, quickAddPrefill, setQuickAddPrefill } = useUi();
+   const navigate = useNavigate();
+   const { pending, run } = useAction();
+   const [form, setForm] = useState(EMPTY);
+ 
++  // Offre envoyée par le bouton « + Stage Tracker » : on remplit le formulaire, la personne vérifie puis ajoute.
++  useEffect(() => {
++    if (!quickAddPrefill) return;
++    setForm({ ...EMPTY, ...quickAddPrefill });
++    setQuickAddPrefill(null);
++  }, [quickAddPrefill, setQuickAddPrefill]);
++
+   function submit(e: React.FormEvent) {
+     e.preventDefault();
+     run(() => quickAddApplicationAction(form), {
+diff --git a/src/components/settings/clip-button.tsx b/src/components/settings/clip-button.tsx
+new file mode 100644
+index 0000000..8a40082
+--- /dev/null
++++ b/src/components/settings/clip-button.tsx
+@@ -0,0 +1,50 @@
++import { Plus } from "lucide-react";
++import { useEffect, useRef } from "react";
++import { Panel } from "@/components/page-header";
++import { bookmarkletHref } from "@/lib/clip";
++
++/** Bouton « + Stage Tracker » à glisser dans la barre de favoris (voir lib/clip.ts). */
++export function ClipButtonPanel() {
++  const link = useRef<HTMLAnchorElement>(null);
++
++  // React refuse les liens javascript: dans href : on le pose directement sur l'élément.
++  // L'adresse du favori est celle de ce site, pour que chaque personne invitée ait le sien.
++  useEffect(() => {
++    link.current?.setAttribute("href", bookmarkletHref(window.location.origin));
++  }, []);
++
++  return (
++    <Panel title="Ajouter une offre en un clic">
++      <div className="grid gap-4 py-2 text-[13px]">
++        <p className="text-muted-foreground">
++          Glisse ce bouton dans ta barre de favoris. Ensuite, sur la page d&apos;une offre, clique dessus : Stage Tracker s&apos;ouvre dans
++          un nouvel onglet avec la candidature pré-remplie (entreprise, poste, lien, texte de l&apos;offre). Tu vérifies, puis
++          « Ajouter ».
++        </p>
++        <div>
++          <a
++            ref={link}
++            draggable
++            onClick={(e) => e.preventDefault()}
++            title="Glisse-moi dans ta barre de favoris"
++            className="inline-flex cursor-grab items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-sm active:cursor-grabbing"
++          >
++            <Plus className="size-4" />
++            Stage Tracker
++          </a>
++        </div>
++        <ul className="grid list-disc gap-1.5 pl-5 text-muted-foreground">
++          <li>Barre de favoris cachée : Ctrl+Maj+B (Cmd+Maj+B sur Mac).</li>
++          <li>
++            Page mal lue ? Sélectionne le texte de l&apos;offre avant de cliquer : seul le texte sélectionné est envoyé.
++          </li>
++          <li>
++            Le bouton lit seulement la page affichée, au moment où tu cliques, et l&apos;envoie à ton Stage Tracker. Rien n&apos;est
++            enregistré tant que tu n&apos;as pas cliqué sur « Ajouter ».
++          </li>
++          <li>Sur téléphone, colle plutôt le lien de l&apos;offre dans l&apos;ajout rapide (bouton +).</li>
++        </ul>
++      </div>
++    </Panel>
++  );
++}
+diff --git a/src/components/ui-state.tsx b/src/components/ui-state.tsx
+index 53b7eaf..738b311 100644
+--- a/src/components/ui-state.tsx
++++ b/src/components/ui-state.tsx
+@@ -1,4 +1,5 @@
+ import { createContext, useContext, useEffect, useMemo, useState } from "react";
++import type { ClipPrefill } from "@/lib/domain/clip-offer";
+ import type { InterviewKind } from "@/lib/domain/constants";
+ 
+ export type ScheduleTarget = { applicationId: number; company: string; kind: InterviewKind };
+@@ -8,6 +9,9 @@ export type MessageTarget = { applicationId: number; templateKey?: string };
+ type UiState = {
+   quickAddOpen: boolean;
+   setQuickAddOpen: (open: boolean) => void;
++  /** Champs à pré-remplir à la prochaine ouverture de l'ajout rapide (bouton « + Stage Tracker »), ou null. */
++  quickAddPrefill: ClipPrefill | null;
++  setQuickAddPrefill: (prefill: ClipPrefill | null) => void;
+   searchOpen: boolean;
+   setSearchOpen: (open: boolean) => void;
+   /** Candidature dont on planifie l'entretien (dialogue global), ou null. */
+@@ -32,6 +36,7 @@ function isTyping(target: EventTarget | null): boolean {
+ 
+ export function UiProvider({ children }: { children: React.ReactNode }) {
+   const [quickAddOpen, setQuickAddOpen] = useState(false);
++  const [quickAddPrefill, setQuickAddPrefill] = useState<ClipPrefill | null>(null);
+   const [searchOpen, setSearchOpen] = useState(false);
+   const [scheduleTarget, setScheduleTarget] = useState<ScheduleTarget | null>(null);
+   const [messageTarget, setMessageTarget] = useState<MessageTarget | null>(null);
+@@ -58,6 +63,8 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
+     () => ({
+       quickAddOpen,
+       setQuickAddOpen,
++      quickAddPrefill,
++      setQuickAddPrefill,
+       searchOpen,
+       setSearchOpen,
+       scheduleTarget,
+@@ -65,7 +72,7 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
+       messageTarget,
+       setMessageTarget,
+     }),
+-    [quickAddOpen, searchOpen, scheduleTarget, messageTarget],
++    [quickAddOpen, quickAddPrefill, searchOpen, scheduleTarget, messageTarget],
+   );
+ 
+   return <UiContext.Provider value={value}>{children}</UiContext.Provider>;
+diff --git a/src/lib/clip.ts b/src/lib/clip.ts
+new file mode 100644
+index 0000000..72a13bc
+--- /dev/null
++++ b/src/lib/clip.ts
+@@ -0,0 +1,105 @@
++// Bouton « + Stage Tracker » : un favori à glisser dans la barre du navigateur (Réglages → Bouton d'ajout).
++// Sur la page d'une offre, il lit ce que le navigateur affiche déjà (titre, données JobPosting, texte de la page
++// ou texte sélectionné) et ouvre Stage Tracker sur /#ajout=<données>. Le fragment (#…) n'est jamais envoyé au
++// serveur, et rien n'est enregistré sans un clic sur « Ajouter » dans l'ajout rapide pré-rempli.
++// Fichier léger (chargé au démarrage) : la lecture de l'offre elle-même est dans lib/domain/clip-offer.ts.
++
++/** Ce que le bouton envoie. Noms courts : tout passe dans l'adresse. */
++export type Clip = {
++  v: 1;
++  /** adresse de la page */
++  u: string;
++  /** titre de l'onglet */
++  t: string;
++  /** og:title */
++  o: string;
++  /** og:site_name */
++  s: string;
++  /** données structurées contenant un JobPosting (au plus une) */
++  j: string[];
++  /** texte sélectionné, sinon texte principal de la page */
++  x: string;
++};
++
++export const CLIP_LIMITS = { text: 20_000, jsonLd: 40_000 } as const;
++const HASH_RE = /^#ajout=([A-Za-z0-9_-]+)$/;
++const STORAGE_KEY = "stage-tracker:ajout";
++
++function toBase64Url(text: string): string {
++  const bytes = new TextEncoder().encode(text);
++  let binary = "";
++  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
++  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
++}
++
++function fromBase64Url(encoded: string): string {
++  const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
++  const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
++  return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
++}
++
++/** Même encodage que le bouton (utile aux tests). */
++export function encodeClip(clip: Clip): string {
++  return toBase64Url(JSON.stringify(clip));
++}
++
++const str = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
++
++/** Données du bouton, ou null si elles sont illisibles ou trop grosses. */
++export function decodeClip(encoded: string): Clip | null {
++  let data: unknown;
++  try {
++    data = JSON.parse(fromBase64Url(encoded));
++  } catch {
++    return null;
++  }
++  if (!data || typeof data !== "object") return null;
++  const d = data as Record<string, unknown>;
++  const ok =
++    d.v === 1 &&
++    str(d.u, 4_000) &&
++    str(d.t, 1_000) &&
++    str(d.o, 1_000) &&
++    str(d.s, 200) &&
++    Array.isArray(d.j) &&
++    d.j.length <= 1 &&
++    d.j.every((s) => str(s, CLIP_LIMITS.jsonLd)) &&
++    str(d.x, CLIP_LIMITS.text);
++  return ok ? { v: 1, u: d.u as string, t: d.t as string, o: d.o as string, s: d.s as string, j: d.j as string[], x: d.x as string } : null;
++}
++
++/**
++ * À appeler au chargement, avant tout affichage : met de côté les données de l'adresse (#ajout=…) et les retire
++ * de la barre d'adresse. Elles survivent ainsi à un passage par la page de connexion (même onglet).
++ */
++export function captureClipFromUrl(): void {
++  const match = HASH_RE.exec(window.location.hash);
++  if (!match) return;
++  try {
++    sessionStorage.setItem(STORAGE_KEY, match[1]);
++  } catch {
++    // stockage indisponible (navigation privée stricte) : l'ajout sera simplement ignoré
++  }
++  history.replaceState(history.state, "", window.location.pathname + window.location.search);
++}
++
++/** Données mises de côté par captureClipFromUrl (une seule fois), `undefined` s'il n'y en a pas, null si illisibles. */
++export function takeCapturedClip(): Clip | null | undefined {
++  let raw: string | null = null;
++  try {
++    raw = sessionStorage.getItem(STORAGE_KEY);
++    sessionStorage.removeItem(STORAGE_KEY);
++  } catch {
++    return undefined;
++  }
++  return raw ? decodeClip(raw) : undefined;
++}
++
++// Le code du favori, exécuté sur la page de l'offre. Volontairement compact, sans dépendance, et sans rien lire
++// d'autre que la page affichée. JSON.stringify produit toujours un texte valide pour encodeURIComponent.
++const BOOKMARKLET = `(()=>{const q=s=>document.querySelector(s),m=p=>(q('meta[property="'+p+'"],meta[name="'+p+'"]')||{}).content||"",j=[...document.querySelectorAll('script[type="application/ld+json"]')].map(e=>e.textContent||"").filter(s=>s.length<=${CLIP_LIMITS.jsonLd}&&/JobPosting/.test(s)).slice(0,1),g=String(getSelection()||"").trim(),r=q("main,article,[role=main]")||document.body,d={v:1,u:location.href.slice(0,4000),t:document.title.slice(0,1000),o:m("og:title").slice(0,1000),s:m("og:site_name").slice(0,200),j,x:(g||r.innerText||"").slice(0,${CLIP_LIMITS.text})},b=btoa(unescape(encodeURIComponent(JSON.stringify(d)))).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");window.open(__ORIGIN__+"/#ajout="+b,"_blank","noopener")})()`;
++
++/** Adresse `javascript:` du favori, pour ce site (chaque personne obtient le bouton de sa propre adresse). */
++export function bookmarkletHref(origin: string): string {
++  return `javascript:${encodeURIComponent(BOOKMARKLET.replace("__ORIGIN__", JSON.stringify(origin)))}`;
++}
+diff --git a/src/lib/domain/clip-offer.ts b/src/lib/domain/clip-offer.ts
+new file mode 100644
+index 0000000..2d44c92
+--- /dev/null
++++ b/src/lib/domain/clip-offer.ts
+@@ -0,0 +1,62 @@
++import type { Clip } from "@/lib/clip";
++import type { RemoteMode, Status } from "./constants";
++import { parseOfferHtml } from "./offer-parsing";
++
++// Lecture d'une offre envoyée par le bouton « + Stage Tracker » (lib/clip.ts) : on reconstitue une page minimale
++// (données JobPosting + texte) pour réutiliser la même lecture que l'import par lien ; le titre et le nom du site
++// viennent directement de ce que le bouton a lu.
++
++export type ClipPrefill = {
++  company: string;
++  title: string;
++  offerUrl: string;
++  offerText: string | null;
++  location: string | null;
++  deadline: string | null;
++  remote: RemoteMode | null;
++  status: Status;
++};
++
++// Sites d'annonces : leur og:site_name n'est pas le nom de l'entreprise.
++const JOB_BOARDS = /linkedin|indeed|welcome to the jungle|hellowork|jobteaser|glassdoor|monster|apec|france travail|meteojob|jobijoba|stepstone/i;
++
++const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
++
++/** Lien http(s) uniquement, jamais javascript: ni data:. */
++function httpUrl(raw: string): string {
++  try {
++    const url = new URL(raw);
++    return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
++  } catch {
++    return "";
++  }
++}
++
++export function clipToHtml(clip: Clip): string {
++  const scripts = clip.j
++    .map((json) => `<script type="application/ld+json">${json.replace(/<\/(script)/gi, "<\\/$1")}</script>`)
++    .join("");
++  const paragraphs = clip.x
++    .split("\n")
++    .map((line) => `<p>${esc(line)}</p>`)
++    .join("");
++  return `<html><head>${scripts}</head><body><main>${paragraphs}</main></body></html>`;
++}
++
++/** Champs de l'ajout rapide pré-remplis à partir de la page de l'offre. */
++export function prefillFromClip(clip: Clip): ClipPrefill {
++  const offer = parseOfferHtml(clipToHtml(clip));
++  const site = clip.s.trim();
++  const company = offer.company ?? (site && !JOB_BOARDS.test(site) ? site : "");
++  return {
++    company,
++    title: offer.title ?? (clip.o.trim() || clip.t.trim()),
++    offerUrl: httpUrl(clip.u),
++    offerText: offer.offerText,
++    location: offer.location,
++    deadline: offer.deadline,
++    remote: offer.remote,
++    // On l'ajoute depuis la page où l'on va postuler : « À postuler » plutôt qu'« À explorer ».
++    status: "to_apply",
++  };
++}
+diff --git a/src/main.tsx b/src/main.tsx
+index c464c05..f73e9dd 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -10,6 +10,10 @@ import { AuthProvider } from "@/auth";
+ import { Toaster } from "@/components/ui/sonner";
+ import { TooltipProvider } from "@/components/ui/tooltip";
+ import { UiProvider } from "@/components/ui-state";
++import { captureClipFromUrl } from "@/lib/clip";
++
++// Arrivée par le bouton « + Stage Tracker » (/#ajout=…) : données mises de côté avant la connexion éventuelle.
++captureClipFromUrl();
+ 
+ createRoot(document.getElementById("root")!).render(
+   <StrictMode>
+diff --git a/src/pages/settings.tsx b/src/pages/settings.tsx
+index a97199d..70a0a80 100644
+--- a/src/pages/settings.tsx
++++ b/src/pages/settings.tsx
+@@ -1,6 +1,7 @@
+ import { Link, useSearchParams } from "react-router";
+ import { PageHeader, Panel } from "@/components/page-header";
+ import { DownloadDataButton, SettingsForm } from "@/components/settings-form";
++import { ClipButtonPanel } from "@/components/settings/clip-button";
+ import { KeywordsManager } from "@/components/settings/keywords-manager";
+ import { TemplatesEditor } from "@/components/settings/templates-editor";
+ import { PageLoading } from "@/components/page-loading";
+@@ -14,6 +15,7 @@ const TABS = [
+   ["profil", "Profil et suivi"],
+   ["mots-cles", "Mots-clés"],
+   ["gabarits", "Gabarits"],
++  ["bouton", "Bouton d'ajout"],
+   ["donnees", "Mes données"],
+ ] as const;
+ type Tab = (typeof TABS)[number][0];
+@@ -45,6 +47,7 @@ export function SettingsPage() {
+       {tab === "profil" && <Loaded load={getSettings}>{(settings) => <SettingsForm settings={settings} />}</Loaded>}
+       {tab === "mots-cles" && <Loaded load={listKeywords}>{(keywords) => <KeywordsManager keywords={keywords} />}</Loaded>}
+       {tab === "gabarits" && <Loaded load={() => listTemplates()}>{(templates) => <TemplatesEditor templates={templates} />}</Loaded>}
++      {tab === "bouton" && <ClipButtonPanel />}
+       {tab === "donnees" && <MyData />}
+     </div>
+   );
+diff --git a/tests/clip.test.ts b/tests/clip.test.ts
+new file mode 100644
+index 0000000..bdd1726
+--- /dev/null
++++ b/tests/clip.test.ts
+@@ -0,0 +1,142 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { bookmarkletHref, captureClipFromUrl, decodeClip, encodeClip, takeCapturedClip, type Clip } from "@/lib/clip";
++import { prefillFromClip } from "@/lib/domain/clip-offer";
++
++const clip = (over: Partial<Clip> = {}): Clip => ({ v: 1, u: "https://exemple.fr/offre/42", t: "", o: "", s: "", j: [], x: "", ...over });
++
++const JOB_POSTING = JSON.stringify({
++  "@context": "https://schema.org",
++  "@type": "JobPosting",
++  title: "Stage Data Scientist",
++  hiringOrganization: { "@type": "Organization", name: "Mistral AI" },
++  jobLocation: { "@type": "Place", address: { "@type": "PostalAddress", addressLocality: "Paris" } },
++  validThrough: "2027-01-31T23:59",
++  description: "<p>Missions : entraîner des modèles.</p><p>Profil : Python, PyTorch.</p>",
++});
++
++afterEach(() => vi.unstubAllGlobals());
++
++describe("bouton « + Stage Tracker » : encodage", () => {
++  it("aller-retour sans perte (accents, émojis, retours à la ligne)", () => {
++    const original = clip({ t: "Stagiaire IA – Équipe R&D", x: "Ligne 1 🚀\nCafé, crème « brûlée »", j: [JOB_POSTING] });
++    const encoded = encodeClip(original);
++    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
++    expect(decodeClip(encoded)).toEqual(original);
++  });
++
++  it("refuse les données illisibles, d'une autre version ou trop grosses", () => {
++    expect(decodeClip("pas-du-base64-valide!!")).toBeNull();
++    expect(decodeClip(encodeClip({ ...clip(), v: 2 } as unknown as Clip))).toBeNull();
++    expect(decodeClip(encodeClip(clip({ x: "a".repeat(20_001) })))).toBeNull();
++    expect(decodeClip(encodeClip(clip({ j: ["{}", "{}"] })))).toBeNull();
++  });
++});
++
++describe("bouton « + Stage Tracker » : le favori", () => {
++  /** Exécute le favori sur une fausse page et renvoie l'adresse qu'il ouvre. */
++  function runOnPage(page: { title: string; text: string; selection?: string; meta?: Record<string, string>; jsonLd?: string[] }) {
++    const opened: string[] = [];
++    const main = { innerText: page.text };
++    vi.stubGlobal("document", {
++      title: page.title,
++      body: main,
++      querySelector: (selector: string) => {
++        if (selector.startsWith("meta")) {
++          const name = /property="([^"]+)"/.exec(selector)?.[1] ?? "";
++          return page.meta?.[name] ? { content: page.meta[name] } : null;
++        }
++        return selector.startsWith("main") ? main : null;
++      },
++      querySelectorAll: () => (page.jsonLd ?? []).map((textContent) => ({ textContent })),
++    });
++    vi.stubGlobal("getSelection", () => page.selection ?? "");
++    vi.stubGlobal("location", { href: "https://www.welcometothejungle.com/fr/companies/mistral/jobs/stage-ia" });
++    vi.stubGlobal("window", { open: (url: string) => opened.push(url) });
++    const href = bookmarkletHref("https://stage-tracker.exemple.workers.dev");
++    expect(href.startsWith("javascript:")).toBe(true);
++    new Function(decodeURIComponent(href.slice("javascript:".length)))();
++    expect(opened).toHaveLength(1);
++    return opened[0];
++  }
++
++  it("envoie titre, données JobPosting et texte à l'adresse de ce site", () => {
++    const url = runOnPage({
++      title: "Stage IA - Mistral AI | Welcome to the Jungle",
++      text: "Stage IA\nMissions : entraîner des modèles. Café ☕",
++      meta: { "og:title": "Stage IA", "og:site_name": "Welcome to the Jungle" },
++      jsonLd: ['{"@type":"Organization"}', JOB_POSTING],
++    });
++    const match = /^https:\/\/stage-tracker\.exemple\.workers\.dev\/#ajout=([A-Za-z0-9_-]+)$/.exec(url);
++    expect(match).not.toBeNull();
++    const received = decodeClip(match![1]);
++    expect(received).toMatchObject({
++      u: "https://www.welcometothejungle.com/fr/companies/mistral/jobs/stage-ia",
++      t: "Stage IA - Mistral AI | Welcome to the Jungle",
++      o: "Stage IA",
++      s: "Welcome to the Jungle",
++      j: [JOB_POSTING],
++      x: "Stage IA\nMissions : entraîner des modèles. Café ☕",
++    });
++  });
++
++  it("n'envoie que le texte sélectionné quand il y en a un, et coupe les pages trop longues", () => {
++    const selected = runOnPage({ title: "Offre", text: "Tout le reste de la page", selection: "  Seulement ceci  " });
++    expect(decodeClip(selected.split("#ajout=")[1])?.x).toBe("Seulement ceci");
++
++    const long = runOnPage({ title: "Offre", text: "é".repeat(50_000) });
++    expect(decodeClip(long.split("#ajout=")[1])?.x).toHaveLength(20_000);
++  });
++});
++
++describe("bouton « + Stage Tracker » : arrivée sur le site", () => {
++  it("met les données de côté, nettoie l'adresse, puis ne les rend qu'une fois", () => {
++    const store = new Map<string, string>();
++    const replaceState = vi.fn();
++    const encoded = encodeClip(clip({ t: "Offre" }));
++    vi.stubGlobal("window", { location: { hash: `#ajout=${encoded}`, pathname: "/", search: "" } });
++    vi.stubGlobal("history", { state: null, replaceState });
++    vi.stubGlobal("sessionStorage", {
++      getItem: (k: string) => store.get(k) ?? null,
++      setItem: (k: string, v: string) => void store.set(k, v),
++      removeItem: (k: string) => void store.delete(k),
++    });
++
++    captureClipFromUrl();
++    expect(replaceState).toHaveBeenCalledWith(null, "", "/");
++    expect(takeCapturedClip()).toMatchObject({ t: "Offre" });
++    expect(takeCapturedClip()).toBeUndefined();
++  });
++});
++
++describe("bouton « + Stage Tracker » : lecture de l'offre", () => {
++  it("préfère les données structurées JobPosting", () => {
++    const prefill = prefillFromClip(clip({ t: "Titre de l'onglet", s: "Welcome to the Jungle", j: [JOB_POSTING], x: "Bruit de la page" }));
++    expect(prefill).toMatchObject({
++      company: "Mistral AI",
++      title: "Stage Data Scientist",
++      offerUrl: "https://exemple.fr/offre/42",
++      location: "Paris",
++      deadline: "2027-01-31",
++      status: "to_apply",
++    });
++    expect(prefill.offerText).toContain("entraîner des modèles");
++    expect(prefill.offerText).not.toContain("Bruit de la page");
++  });
++
++  it("sans données structurées : texte de la page, et jamais le nom du site d'annonces comme entreprise", () => {
++    const prefill = prefillFromClip(
++      clip({ t: "Stage IA | LinkedIn", o: "Stagiaire IA <b>Paris</b>", s: "LinkedIn", x: "Stagiaire IA\n\nMissions : RAG & agents." }),
++    );
++    expect(prefill.title).toBe("Stagiaire IA <b>Paris</b>");
++    expect(prefill.company).toBe("");
++    expect(prefill.offerText).toContain("Missions : RAG & agents.");
++  });
++
++  it("garde le nom du site quand c'est celui de l'entreprise (page carrière)", () => {
++    expect(prefillFromClip(clip({ s: "Doctolib", x: "Stage" })).company).toBe("Doctolib");
++  });
++
++  it("n'accepte qu'un lien http(s)", () => {
++    expect(prefillFromClip(clip({ u: "javascript:alert(1)", x: "Stage" })).offerUrl).toBe("");
++  });
++});

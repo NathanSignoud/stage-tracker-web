@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import type { ClipPrefill } from "@/lib/domain/clip-offer";
 import type { InterviewKind } from "@/lib/domain/constants";
 
 export type ScheduleTarget = { applicationId: number; company: string; kind: InterviewKind };
@@ -8,6 +9,9 @@ export type MessageTarget = { applicationId: number; templateKey?: string };
 type UiState = {
   quickAddOpen: boolean;
   setQuickAddOpen: (open: boolean) => void;
+  /** Champs à pré-remplir à la prochaine ouverture de l'ajout rapide (bouton « + Stage Tracker »), ou null. */
+  quickAddPrefill: ClipPrefill | null;
+  setQuickAddPrefill: (prefill: ClipPrefill | null) => void;
   searchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
   /** Candidature dont on planifie l'entretien (dialogue global), ou null. */
@@ -32,6 +36,7 @@ function isTyping(target: EventTarget | null): boolean {
 
 export function UiProvider({ children }: { children: React.ReactNode }) {
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddPrefill, setQuickAddPrefill] = useState<ClipPrefill | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [scheduleTarget, setScheduleTarget] = useState<ScheduleTarget | null>(null);
   const [messageTarget, setMessageTarget] = useState<MessageTarget | null>(null);
@@ -58,6 +63,8 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
     () => ({
       quickAddOpen,
       setQuickAddOpen,
+      quickAddPrefill,
+      setQuickAddPrefill,
       searchOpen,
       setSearchOpen,
       scheduleTarget,
@@ -65,7 +72,7 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
       messageTarget,
       setMessageTarget,
     }),
-    [quickAddOpen, searchOpen, scheduleTarget, messageTarget],
+    [quickAddOpen, quickAddPrefill, searchOpen, scheduleTarget, messageTarget],
   );
 
   return <UiContext.Provider value={value}>{children}</UiContext.Provider>;
